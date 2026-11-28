@@ -3,6 +3,50 @@
 All notable changes to Elias HiveMind. Versions match `manifest.json`; each
 release is cut from the tag of the same name (no `v` prefix).
 
+## 1.9.0
+
+- **Discoverability + entry points (roadmap #6).** Until now every
+  feature lived only in the command palette — no ribbon icon, no
+  right-click menu anywhere — so a user who installed from the store
+  could never find a single command. The existing commands are now
+  reachable from three new surfaces; no command changed, and no new
+  write path was added.
+- **Ribbon icon.** A sparkles ribbon icon titled "Elias HiveMind"
+  opens a small menu of the main commands: Weekly digest, Backlog
+  digest, Resurface forgotten notes, Housekeeping sweep, and
+  Summarize / Suggest tags / Suggest links for the current note.
+- **File-explorer context menu.** Right-clicking a markdown note
+  offers *Summarize note (local)*, *Suggest tags (local)* and
+  *Suggest links* for that file: the note is opened and activated
+  first (the same workspace pattern Resurface uses to open notes),
+  then the existing editor flow runs on it, review modal included.
+  If the opened note does not come back as an editor view, nothing
+  is written and a notice says why. Right-clicking a folder offers
+  *Housekeeping sweep for this folder*, which starts the sweep with
+  that folder preselected and goes straight to the usual dry-run
+  review — the confirm gate is unchanged, and preselecting a folder
+  writes nothing. Non-markdown files get no HiveMind entries.
+- **Editor context menu.** With text selected, the editor's
+  right-click menu offers *Summarize selection (local)* — the
+  existing local selection summary, sharing one implementation with
+  the command. With no selection the entry is not added.
+- **Not built, deliberately: auto-tag on save.** The roadmap's
+  opt-in auto-tag toggle was deferred in this release. Silently
+  rewriting notes on save — even behind an opt-in — sits badly with
+  the rule the review modals create (you approve every change), and
+  no automation handler of any kind is registered: the only event
+  subscriptions are the two context menus above.
+- **Verification:** test suite 382 checks, all passing (361 at
+  1.8.0; +21 in a new section covering ribbon registration and menu
+  contents, file-menu summarize/tags/links driven end to end on an
+  opened file, the folder sweep opening its review preselected,
+  editor-menu summarize-selection with and without a selection, and
+  the absence of any automation handler). No existing check was
+  removed, weakened or changed. Typecheck (`tsc --noEmit`) clean.
+  The built `dist/main.js` is byte-identical when the patch is
+  applied to a pristine copy of the previous release's tree (with
+  the current-main README) and rebuilt (reproduce-from-patch).
+
 ## 1.8.0
 
 - **Non-English notes: Unicode tokenization + multilingual stopwords.**

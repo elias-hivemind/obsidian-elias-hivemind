@@ -15,7 +15,7 @@ New to Obsidian? Read the [Beginner Guide](docs/HOW-TO.md) — plain-language st
 Download: [HiveMind-OS-Vault-v1.zip](https://github.com/elias-hivemind/obsidian-elias-hivemind/releases/download/1.5.0/HiveMind-OS-Vault-v1.zip) (attached to the 1.5.0 release)
 
 - **Plugin id:** `elias-hivemind`
-- **Version:** 1.8.0
+- **Version:** 1.9.0
 - **Minimum Obsidian version:** 1.0.0
 - **License:** MIT
 
@@ -144,6 +144,17 @@ The local engine — summarizer, tagger, link finder, backlog and resurface rele
 - **CJK text** (Chinese, Japanese, Korean) has no spaces to split on, and the plugin ships no segmentation dictionary. Instead, each run of CJK characters is tokenised as overlapping bigrams — characters 1–2, 2–3, 3–4 and so on (a one-character run stays a single character, a two-character run stays whole). Real words inside the text appear as bigrams, so summaries, tags and relevance work; the cost is that some bigrams straddle word boundaries, so CJK results are useful rather than exact.
 
 Everything here is still fully local and deterministic: no network, no model, no language detection, nothing leaves the machine.
+
+### Entry points: ribbon, right-click menus
+
+Until 1.9.0 every feature lived only in the command palette, so a new user could install the plugin and never find a single command. The same commands are now reachable where you are already working:
+
+- **Ribbon icon** (sparkles, "Elias HiveMind") opens a small menu of the main commands: Weekly digest, Backlog digest, Resurface forgotten notes, Housekeeping sweep, and Summarize / Suggest tags / Suggest links for the current note.
+- **File explorer, right-click a note:** *Summarize note (local)*, *Suggest tags (local)* and *Suggest links* for that file. The note is opened first, then the usual flow runs on it — including its review modal, so nothing is written without the same confirmation the command-palette flow asks for.
+- **File explorer, right-click a folder:** *Housekeeping sweep for this folder* starts the sweep with that folder already chosen, going straight to the dry-run review. The review and its confirm button work exactly as before; choosing the folder writes nothing by itself.
+- **Editor, right-click with text selected:** *Summarize selection (local)* — the existing selection summary, offered only while a selection exists.
+
+These are UI surfaces only: each entry runs an existing local flow, makes no network call of its own, and changes no settings. There is deliberately **no auto-tag-on-save** in this release: silently rewriting notes on save would break the rule the review modals create — you approve every change — so that automation was not built.
 
 ---
 
@@ -324,7 +335,7 @@ Notes:
 
 ## Commands
 
-All commands appear in the command palette prefixed with **Elias HiveMind:**.
+All commands appear in the command palette prefixed with **Elias HiveMind:**. The main commands are also on the ribbon menu, and the per-note commands are on the file-explorer and editor right-click menus — see *Entry points* under Features.
 
 | Command | Network | What it does |
 |---|---|---|

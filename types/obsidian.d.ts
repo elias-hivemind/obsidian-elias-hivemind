@@ -137,10 +137,23 @@ declare module 'obsidian' {
     openFile(file: TFile): Promise<void>;
   }
 
+  /** Opaque handle returned by an event subscription (Workspace.on). */
+  export class EventRef {}
+
   export class Workspace {
     getActiveFile(): TFile | null;
     getActiveViewOfType<T extends View>(type: new (...args: never[]) => T): T | null;
     getLeaf(newLeaf?: boolean): WorkspaceLeaf;
+    /** File-explorer context menu event (v1.9.0). */
+    on(
+      name: 'file-menu',
+      callback: (menu: Menu, file: TAbstractFile) => void
+    ): EventRef;
+    /** Editor context menu event (v1.9.0). */
+    on(
+      name: 'editor-menu',
+      callback: (menu: Menu, editor: Editor, view: MarkdownView) => void
+    ): EventRef;
   }
 
   /* ------------------------------------------------------------------- app */
@@ -152,6 +165,23 @@ declare module 'obsidian' {
   }
 
   /* -------------------------------------------------------------------- ui */
+
+  /* ------------------------------------------------------------- menus */
+
+  /** One entry in a Menu (v1.9.0: context menus + the ribbon menu). */
+  export class MenuItem {
+    setTitle(title: string): this;
+    setIcon(icon: string | null): this;
+    setDisabled(disabled: boolean): this;
+    onClick(callback: () => unknown): this;
+  }
+
+  export class Menu {
+    addItem(callback: (item: MenuItem) => void): this;
+    addSeparator(): this;
+    showAtMouseEvent(evt: MouseEvent): void;
+    showAtPosition(position: { x: number; y: number }): void;
+  }
 
   export class Notice {
     constructor(message: string | DocumentFragment, duration?: number);
@@ -394,6 +424,8 @@ declare module 'obsidian' {
     onunload(): void;
     load(): void;
     unload(): void;
+    /** Registers an event subscription to be detached on unload (v1.9.0). */
+    registerEvent(eventRef: EventRef): void;
   }
 
   export abstract class Plugin extends Component {

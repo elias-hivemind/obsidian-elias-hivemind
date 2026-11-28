@@ -76,6 +76,20 @@
  *       dictionary segmentation - see cjkTokens). All still fully local
  *       and deterministic.
  *
+ *   Entry points (discoverability)
+ *     - the same commands are reachable without the command palette: a
+ *       ribbon icon opens a small menu of the main commands, the
+ *       file-explorer context menu offers the per-note local flows for
+ *       the file under the cursor (opening it first, the Resurface
+ *       pattern) and a folder-scoped housekeeping sweep for a folder,
+ *       and the editor context menu offers "Summarize selection" when
+ *       text is selected. UI surface only: every entry runs an existing
+ *       local flow, makes no network call of its own, and writes only
+ *       what that flow's own review/confirm step writes. There is
+ *       deliberately NO auto-tag-on-save: silently rewriting notes on
+ *       save would break the "you approve every change" rule the
+ *       review modals create, so that automation stays unbuilt.
+ *
  * Obsidian loads this file as CommonJS and instantiates the default export.
  */
 
@@ -83,6 +97,7 @@ import {
   App,
   Editor,
   MarkdownView,
+  Menu,
   Modal,
   Notice,
   Plugin,
@@ -92,7 +107,9 @@ import {
   RequestUrlResponse,
   Setting,
   SettingDefinitionItem,
+  TAbstractFile,
   TFile,
+  TFolder,
   requestUrl,
 } from 'obsidian';
 
@@ -2622,6 +2639,13 @@ interface SweepModalConfig {
   chooseScope: (folder: string) => Promise<SweepPlan>;
   /** Applies the approved entries. Only ever called from the confirm button. */
   onApply: (chosen: SweepPlanEntry[]) => void;
+  /**
+   * Optional preselected scope (v1.9.0, from the file-explorer folder
+   * menu): when set, the modal skips the scope picker and runs the dry
+   * run for this folder directly. The review/confirm phase is unchanged
+   * - preselecting a scope never writes anything by itself.
+   */
+  initialFolder?: string;
 }
 
 /**
@@ -2642,6 +2666,10 @@ class SweepModal extends Modal {
   }
 
   onOpen(): void {
+    if (this.config.initialFolder !== undefined) {
+      void this.pickScope(this.config.initialFolder);
+      return;
+    }
     this.renderScopePhase();
   }
 
@@ -3021,6 +3049,34 @@ class SemanticLookupModal extends Modal {
   }
 }
 
+/* ========================================================================== */
+/*                             entry points (v1.9.0)                          */
+/* ========================================================================== */
+
+/** The per-note local flows the file menu and ribbon menu can run. */
+type NoteAction = 'summarize' | 'tags' | 'links';
+
+/**
+ * Whether a file-menu target is a markdown file. Uses `instanceof` when
+ * the host provides real classes and falls back to the file's shape
+ * (an `extension` of 'md'), so the check stays correct for any object
+ * carrying the documented TFile fields.
+ */
+function isMarkdownMenuFile(file: TAbstractFile): file is TFile {
+  if (typeof TFile !== 'undefined' && file instanceof TFile) return true;
+  return (file as TFile).extension === 'md';
+}
+
+/**
+ * Whether a file-menu target is a folder: a real TFolder, or an object
+ * with a folder's shape (a `children` list and no file extension).
+ */
+function isFolderMenuFile(file: TAbstractFile): file is TFolder {
+  if (typeof TFolder !== 'undefined' && file instanceof TFolder) return true;
+  const candidate = file as TFolder & { extension?: string };
+  return candidate.extension === undefined && Array.isArray(candidate.children);
+}
+
 export default class EliasHiveMindPlugin extends Plugin {
   settings: EliasHiveMindSettings = DEFAULT_SETTINGS;
 
@@ -3056,18 +3112,7 @@ export default class EliasHiveMindPlugin extends Plugin {
       id: 'summarize-selection-local',
       name: 'Summarize selection (local)',
       editorCallback: (editor: Editor) => {
-        const selection = editor.getSelection();
-        if (!selection.trim()) {
-          new Notice('Elias HiveMind: nothing selected.');
-          return;
-        }
-        const summary = summariseLocally(selection, this.settings.summarySentenceCount);
-        if (!summary) {
-          new Notice('Elias HiveMind: selection has no summarisable text.');
-          return;
-        }
-        editor.replaceSelection(`${selection}\n\n${this.settings.summaryHeading}\n${summary}\n`);
-        new Notice('Elias HiveMind: selection summarised.');
+        this.runSummarizeSelection(editor);
       },
     });
 
@@ -3191,7 +3236,241 @@ export default class EliasHiveMindPlugin extends Plugin {
       },
     });
 
+    this.registerEntryPoints();
+
     this.addSettingTab(new EliasHiveMindSettingTab(this.app, this));
+  }
+
+  /**
+   * Entry points beyond the command palette (v1.9.0, roadmap #6):
+   * the ribbon icon, the file-explorer context menu and the editor
+   * context menu. Every entry runs an existing flow - no new write
+   * path, no network call of its own. Registration goes through
+   * registerEvent so Obsidian detaches the handlers on unload; the
+   * `typeof ... === 'function'` guard only matters outside a real
+   * Obsidian workspace (the event API is always present there).
+   */
+  private registerEntryPoints(): void {
+    this.addRibbonIcon('sparkles', 'Elias HiveMind', (evt: MouseEvent) => {
+      this.openRibbonMenu(evt);
+    });
+
+    const workspace = this.app.workspace as unknown as {
+      on?: (name: string, callback: (...args: never[]) => void) => unknown;
+    };
+    if (typeof workspace.on !== 'function') return;
+    const on = workspace.on.bind(this.app.workspace) as (
+      name: string,
+      callback: (...args: never[]) => void
+    ) => Parameters<Plugin['registerEvent']>[0];
+    this.registerEvent(
+      on('file-menu', ((menu: Menu, file: TAbstractFile) => {
+        this.populateFileMenu(menu, file);
+      }) as (...args: never[]) => void)
+    );
+    this.registerEvent(
+      on('editor-menu', ((menu: Menu, editor: Editor) => {
+        this.populateEditorMenu(menu, editor);
+      }) as (...args: never[]) => void)
+    );
+  }
+
+  /** File-explorer context menu: per-note flows for a file, sweep for a folder. */
+  private populateFileMenu(menu: Menu, file: TAbstractFile): void {
+    if (isMarkdownMenuFile(file)) {
+      const target = file as TFile;
+      menu.addItem((item) =>
+        item
+          .setTitle('HiveMind: Summarize note (local)')
+          .setIcon('file-text')
+          .onClick(() => {
+            void this.openFileAndRun(target, 'summarize');
+          })
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle('HiveMind: Suggest tags (local)')
+          .setIcon('tags')
+          .onClick(() => {
+            void this.openFileAndRun(target, 'tags');
+          })
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle('HiveMind: Suggest links')
+          .setIcon('link')
+          .onClick(() => {
+            void this.openFileAndRun(target, 'links');
+          })
+      );
+      return;
+    }
+
+    if (isFolderMenuFile(file)) {
+      const folder = file.path;
+      menu.addItem((item) =>
+        item
+          .setTitle('HiveMind: Housekeeping sweep for this folder')
+          .setIcon('folder')
+          .onClick(() => {
+            this.runHousekeepingSweep(folder);
+          })
+      );
+    }
+  }
+
+  /**
+   * Editor context menu: "Summarize selection" - the existing local
+   * selection flow, offered only when text is actually selected, so
+   * the menu never carries a dead entry.
+   */
+  private populateEditorMenu(menu: Menu, editor: Editor): void {
+    if (!editor.getSelection().trim()) return;
+    menu.addItem((item) =>
+      item
+        .setTitle('HiveMind: Summarize selection (local)')
+        .setIcon('file-text')
+        .onClick(() => {
+          this.runSummarizeSelection(editor);
+        })
+    );
+  }
+
+  /** Ribbon menu: the plugin's main commands in one small menu. */
+  private openRibbonMenu(evt: MouseEvent): void {
+    const menu = new Menu();
+    menu.addItem((item) =>
+      item
+        .setTitle('Weekly digest (local)')
+        .setIcon('calendar')
+        .onClick(() => {
+          void this.runWeeklyDigest();
+        })
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle('Backlog digest')
+        .setIcon('inbox')
+        .onClick(() => {
+          void this.runBacklogDigest();
+        })
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle('Resurface forgotten notes')
+        .setIcon('history')
+        .onClick(() => {
+          void this.runResurface();
+        })
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle('Housekeeping sweep')
+        .setIcon('brush')
+        .onClick(() => {
+          this.runHousekeepingSweep();
+        })
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle('Summarize current note (local)')
+        .setIcon('file-text')
+        .onClick(() => {
+          this.runActiveNoteAction('summarize');
+        })
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle('Suggest tags for current note (local)')
+        .setIcon('tags')
+        .onClick(() => {
+          this.runActiveNoteAction('tags');
+        })
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle('Suggest links for current note')
+        .setIcon('link')
+        .onClick(() => {
+          this.runActiveNoteAction('links');
+        })
+    );
+    menu.showAtMouseEvent(evt);
+  }
+
+  /**
+   * Runs a per-note flow on the note in the active editor, for the
+   * ribbon menu (whose entries have no editor of their own). Without
+   * an active markdown view there is nothing to act on - say so.
+   */
+  private runActiveNoteAction(action: NoteAction): void {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || !view.editor) {
+      new Notice('Elias HiveMind: open a note first.');
+      return;
+    }
+    this.runNoteAction(view.editor, view, action);
+  }
+
+  /**
+   * Runs a per-note flow for a file that may not be open: opens and
+   * activates it first - the Resurface pattern
+   * (`workspace.getLeaf(false).openFile(file)`) - then dispatches to
+   * the same editor-based flow the command palette uses, on the
+   * now-active view. If the opened file does not come back as an
+   * editor view, nothing is written and the user is told why; there
+   * is deliberately no second, file-based write path.
+   */
+  private async openFileAndRun(file: TFile, action: NoteAction): Promise<void> {
+    const workspace = this.app.workspace as unknown as {
+      getLeaf?: (newLeaf?: boolean) => { openFile: (f: TFile) => Promise<void> };
+    };
+    if (typeof workspace.getLeaf !== 'function') {
+      new Notice('Elias HiveMind: cannot open notes in this workspace.');
+      return;
+    }
+    await workspace.getLeaf(false).openFile(file);
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || !view.editor) {
+      new Notice(
+        `Elias HiveMind: opened "${file.basename}", but no editor is active for it - run the command from the open note.`
+      );
+      return;
+    }
+    this.runNoteAction(view.editor, view, action);
+  }
+
+  /** The one dispatch every per-note entry point shares. */
+  private runNoteAction(editor: Editor, view: MarkdownView, action: NoteAction): void {
+    if (action === 'summarize') {
+      this.runLocalSummary(editor, view);
+    } else if (action === 'tags') {
+      void this.runTagSuggestions(editor, view, false);
+    } else {
+      void this.runLinkSuggestions(editor, view);
+    }
+  }
+
+  /**
+   * The local selection summary, shared by the command and the editor
+   * context menu: replaces the selection with itself plus the summary
+   * under the configured heading - exactly the pre-1.9.0 command
+   * behaviour.
+   */
+  private runSummarizeSelection(editor: Editor): void {
+    const selection = editor.getSelection();
+    if (!selection.trim()) {
+      new Notice('Elias HiveMind: nothing selected.');
+      return;
+    }
+    const summary = summariseLocally(selection, this.settings.summarySentenceCount);
+    if (!summary) {
+      new Notice('Elias HiveMind: selection has no summarisable text.');
+      return;
+    }
+    editor.replaceSelection(`${selection}\n\n${this.settings.summaryHeading}\n${summary}\n`);
+    new Notice('Elias HiveMind: selection summarised.');
   }
 
   onunload(): void {
@@ -3392,7 +3671,7 @@ export default class EliasHiveMindPlugin extends Plugin {
    * the review's confirm button. The vocabulary is built once here and
    * shared by every scope the user tries in this session.
    */
-  private runHousekeepingSweep(): void {
+  private runHousekeepingSweep(preselectedFolder?: string): void {
     const vocabulary = buildTagVocabulary(this.app);
     const scopes = [
       { folder: '', label: 'Whole vault' },
@@ -3405,6 +3684,9 @@ export default class EliasHiveMindPlugin extends Plugin {
       onApply: (chosen) => {
         void this.applySweepEntries(chosen);
       },
+      // From the file-explorer folder menu (v1.9.0): start the dry run
+      // for that folder directly instead of showing the scope picker.
+      initialFolder: preselectedFolder,
     }).open();
   }
 

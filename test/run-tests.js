@@ -184,17 +184,41 @@ class Setting {
   }
 }
 
+/* v1.9.0: menu stubs - the plugin builds a Menu for the ribbon and
+ * populates Menu objects handed to its file-menu / editor-menu handlers. */
+const MENUS = [];
+
+class MenuItem {
+  constructor() { this.title = ''; this.icon = null; this.disabled = false; this._onClick = null; }
+  setTitle(t) { this.title = t; return this; }
+  setIcon(i) { this.icon = i; return this; }
+  setDisabled(d) { this.disabled = d; return this; }
+  onClick(fn) { this._onClick = fn; return this; }
+  click() { if (this._onClick) return this._onClick(); return undefined; }
+}
+
+class Menu {
+  constructor() { this.items = []; this.separators = 0; this.shownWith = null; this.shownAt = null; MENUS.push(this); }
+  addItem(cb) { const item = new MenuItem(); cb(item); this.items.push(item); return this; }
+  addSeparator() { this.separators += 1; return this; }
+  showAtMouseEvent(evt) { this.shownWith = evt; }
+  showAtPosition(pos) { this.shownAt = pos; }
+}
+
 class Plugin {
   constructor(app, manifest) {
     this.app = app;
     this.manifest = manifest;
     this._commands = [];
     this._tabs = [];
+    this._ribbonIcons = [];
+    this._eventRefs = [];
     this._data = null;
   }
   addCommand(command) { this._commands.push(command); return command; }
   addSettingTab(tab) { this._tabs.push(tab); }
-  addRibbonIcon() { return makeEl('div'); }
+  addRibbonIcon(icon, title, callback) { this._ribbonIcons.push({ icon, title, callback }); return makeEl('div'); }
+  registerEvent(ref) { this._eventRefs.push(ref); }
   async loadData() { return this._data; }
   async saveData(data) { this._data = data; }
   onload() {}
@@ -215,6 +239,8 @@ class PluginSettingTab {
 class View {}
 class MarkdownView extends View {}
 class TFile {}
+class TFolder {}
+class TAbstractFile {}
 class Editor {}
 class Vault {}
 class Workspace {}
@@ -227,7 +253,8 @@ async function requestUrl(param) {
 
 const obsidianStub = {
   Notice, Modal, Setting, Plugin, PluginSettingTab,
-  View, MarkdownView, TFile, Editor, Vault, Workspace, MetadataCache,
+  View, MarkdownView, TFile, TFolder, TAbstractFile, Editor, Vault, Workspace, MetadataCache,
+  Menu, MenuItem,
   requestUrl,
   normalizePath: (p) => p,
 };
@@ -2595,6 +2622,198 @@ async function main() {
     plugin.settings.summarySentenceCount = savedSentenceCount;
     plugin.settings.summaryHeading = savedHeading;
     plugin.settings.insertMode = savedInsertMode;
+  }
+
+  console.log('\n[29] entry points (v1.9.0): file menu, editor menu, ribbon');
+  {
+    // A dedicated rig whose workspace records the event handlers, the
+    // ribbon callback's effects and every file the plugin opens - the
+    // same shape a real Obsidian workspace presents.
+    const opened = [];
+    const handlers = {};
+    const targetFile = mkFile('Garden Plan', 'Garden');
+    targetFile.stat = { ctime: nowMs - DAY, mtime: nowMs - DAY, size: 100 };
+    const otherFile = mkFile('Bionic Workflow');
+    otherFile.stat = { ctime: nowMs - DAY, mtime: nowMs - DAY, size: 100 };
+    const entryContents = {
+      'Garden/Garden Plan.md': 'Gardens need water. Water the gardens daily. Gardens grow fast.',
+      'Bionic Workflow.md': 'Workflow body.',
+    };
+    const entryEditor = new MockEditor('');
+    const entryView = { editor: entryEditor, file: targetFile };
+    const entryApp = {
+      vault: {
+        configDir: '.hivecfg',
+        getName: () => 'EntryVault',
+        getMarkdownFiles: () => [targetFile, otherFile],
+        getFiles: () => [targetFile, otherFile],
+        getAbstractFileByPath: (p) => [targetFile, otherFile].find((f) => f.path === p) || null,
+        read: async (f) => entryContents[f.path] || '',
+        cachedRead: async (f) => entryContents[f.path] || '',
+        modify: async () => {},
+        create: async () => targetFile,
+      },
+      workspace: {
+        getActiveFile: () => targetFile,
+        getActiveViewOfType: () => entryView,
+        getLeaf: () => ({ openFile: async (f) => { opened.push(f.path); } }),
+        on: (name, cb) => { handlers[name] = cb; return { event: name }; },
+      },
+      metadataCache: {
+        resolvedLinks: {}, unresolvedLinks: {},
+        getFileCache: () => null,
+        getFirstLinkpathDest: () => null,
+      },
+    };
+    const ep = new PluginClass(entryApp, manifest);
+    await ep.onload();
+    await flush();
+    ep.settings.summaryHeading = '## Summary';
+    ep.settings.insertMode = 'top';
+
+    check('ribbon icon registered once, titled for the plugin',
+      ep._ribbonIcons.length === 1 && ep._ribbonIcons[0].title === 'Elias HiveMind' &&
+      typeof ep._ribbonIcons[0].callback === 'function',
+      JSON.stringify(ep._ribbonIcons.map((r) => r.title)));
+    check('file-menu and editor-menu handlers registered via registerEvent',
+      typeof handlers['file-menu'] === 'function' && typeof handlers['editor-menu'] === 'function' &&
+      ep._eventRefs.length === 2,
+      'handlers: ' + Object.keys(handlers).join(', ') + ' refs: ' + ep._eventRefs.length);
+    check('no save/open automation handler registered (auto-tag-on-save deferred)',
+      Object.keys(handlers).every((k) => k === 'file-menu' || k === 'editor-menu') &&
+      !ep._commands.some((c) => c.id.includes('auto')),
+      'handlers: ' + Object.keys(handlers).join(', '));
+
+    // File menu on a markdown file: the three per-note local flows.
+    const fileMenu = new Menu();
+    handlers['file-menu'](fileMenu, targetFile);
+    check('file menu offers summarize / tags / links for a markdown file',
+      JSON.stringify(fileMenu.items.map((i) => i.title)) === JSON.stringify([
+        'HiveMind: Summarize note (local)',
+        'HiveMind: Suggest tags (local)',
+        'HiveMind: Suggest links',
+      ]), JSON.stringify(fileMenu.items.map((i) => i.title)));
+
+    entryEditor.text = [
+      '# Garden Plan', '',
+      'The garden needs water every morning in summer.',
+      'Water keeps the garden healthy through the summer heat.',
+      'Garden beds hold tomatoes and herbs all summer long.',
+    ].join('\n');
+    opened.length = 0;
+    fileMenu.items[0].click();
+    await flushMany();
+    check('file-menu Summarize opens the target file first',
+      opened.includes('Garden/Garden Plan.md'), JSON.stringify(opened));
+    check('file-menu Summarize runs the local summary on the opened note',
+      entryEditor.text.includes('## Summary'), entryEditor.text.slice(0, 160));
+
+    entryEditor.text = 'Gardens need water. Water the gardens daily. Gardens grow fast.';
+    MODALS.length = 0;
+    fileMenu.items[1].click();
+    await flushMany();
+    check('file-menu Suggest tags opens the tag review for the opened note',
+      MODALS.length === 1, 'modals: ' + MODALS.length);
+    confirmLatestModal('Add selected tags');
+    check('file-menu tags are applied to the opened note frontmatter',
+      entryEditor.text.startsWith('---\ntags:\n  - gardens'), entryEditor.text.slice(0, 120));
+
+    entryEditor.text = 'Today I reviewed the Bionic Workflow plan in detail.';
+    MODALS.length = 0;
+    fileMenu.items[2].click();
+    await flushMany();
+    check('file-menu Suggest links opens the link review for the opened note',
+      MODALS.length === 1, 'modals: ' + MODALS.length);
+    confirmLatestModal('Insert selected');
+    check('file-menu links wrap the mention in the opened note in place',
+      entryEditor.text.includes('[[Bionic Workflow]]'), entryEditor.text);
+
+    // Non-markdown files get no HiveMind entries.
+    const imageMenu = new Menu();
+    handlers['file-menu'](imageMenu, { basename: 'Pic', path: 'Pic.png', name: 'Pic.png', extension: 'png' });
+    check('file menu adds nothing for a non-markdown file', imageMenu.items.length === 0);
+
+    // Folder menu: one sweep entry, preselected to that folder - the
+    // review opens directly (no scope picker) and writes nothing.
+    const folderMenu = new Menu();
+    handlers['file-menu'](folderMenu, { path: 'Garden', name: 'Garden', children: [] });
+    check('folder menu offers exactly the housekeeping sweep',
+      folderMenu.items.length === 1 &&
+      folderMenu.items[0].title === 'HiveMind: Housekeeping sweep for this folder',
+      JSON.stringify(folderMenu.items.map((i) => i.title)));
+    MODALS.length = 0;
+    folderMenu.items[0].click();
+    await flushMany();
+    const sweepNodes = MODALS.length ? walk(MODALS[MODALS.length - 1].contentEl) : [];
+    check('folder sweep opens the review directly for that folder (no scope picker)',
+      MODALS.length === 1 &&
+      sweepNodes.some((n) => n.textContent.includes('folder "Garden"')) &&
+      !sweepNodes.some((n) => n.tagName === 'BUTTON' && n.textContent === 'Whole vault'),
+      sweepNodes.map((n) => n.textContent).join(' | ').slice(0, 300));
+    check('folder sweep dry run proposes the folder note tags and writes nothing yet',
+      sweepNodes.some((n) => n.textContent.includes('#gardens')),
+      sweepNodes.map((n) => n.textContent).join(' | ').slice(0, 300));
+
+    // Editor menu: Summarize selection, only with a selection.
+    const selText =
+      'The garden needs water every morning in summer. ' +
+      'Water keeps the garden healthy through the summer heat. ' +
+      'Garden beds hold tomatoes and herbs all summer long.';
+    const selEditor = new MockEditor(selText);
+    selEditor.selection = selText;
+    const editorMenu = new Menu();
+    handlers['editor-menu'](editorMenu, selEditor, entryView);
+    check('editor menu offers Summarize selection when text is selected',
+      editorMenu.items.length === 1 &&
+      editorMenu.items[0].title === 'HiveMind: Summarize selection (local)',
+      JSON.stringify(editorMenu.items.map((i) => i.title)));
+    editorMenu.items[0].click();
+    check('editor-menu Summarize selection inserts the summary after the selection',
+      selEditor.text.startsWith(selText) && selEditor.text.includes('## Summary'),
+      selEditor.text.slice(0, 200));
+    const emptySelEditor = new MockEditor('Some note text.');
+    const emptyEditorMenu = new Menu();
+    handlers['editor-menu'](emptyEditorMenu, emptySelEditor, entryView);
+    check('editor menu adds nothing when nothing is selected', emptyEditorMenu.items.length === 0);
+
+    // Ribbon menu: the main commands, shown at the mouse event.
+    MENUS.length = 0;
+    const fakeEvt = { type: 'click', clientX: 10, clientY: 20 };
+    ep._ribbonIcons[0].callback(fakeEvt);
+    const ribbonMenu = MENUS[MENUS.length - 1];
+    check('ribbon callback builds a menu and shows it at the mouse event',
+      Boolean(ribbonMenu) && ribbonMenu.shownWith === fakeEvt);
+    check('ribbon menu lists the main commands with one separator',
+      Boolean(ribbonMenu) && ribbonMenu.separators === 1 &&
+      JSON.stringify(ribbonMenu.items.map((i) => i.title)) === JSON.stringify([
+        'Weekly digest (local)',
+        'Backlog digest',
+        'Resurface forgotten notes',
+        'Housekeeping sweep',
+        'Summarize current note (local)',
+        'Suggest tags for current note (local)',
+        'Suggest links for current note',
+      ]), ribbonMenu && JSON.stringify(ribbonMenu.items.map((i) => i.title)));
+
+    entryEditor.text = [
+      '# Garden Plan', '',
+      'The garden needs water every morning in summer.',
+      'Water keeps the garden healthy through the summer heat.',
+      'Garden beds hold tomatoes and herbs all summer long.',
+    ].join('\n');
+    ribbonMenu.items[4].click();
+    await flush();
+    check('ribbon Summarize current note runs on the active editor',
+      entryEditor.text.includes('## Summary'), entryEditor.text.slice(0, 160));
+
+    MODALS.length = 0;
+    ribbonMenu.items[3].click();
+    await flushMany();
+    const ribbonSweepNodes = MODALS.length ? walk(MODALS[MODALS.length - 1].contentEl) : [];
+    check('ribbon Housekeeping sweep opens the sweep scope picker',
+      MODALS.length === 1 &&
+      ribbonSweepNodes.some((n) => n.tagName === 'BUTTON' && n.textContent === 'Whole vault'),
+      ribbonSweepNodes.map((n) => n.textContent).join(' | ').slice(0, 200));
   }
 
   console.log('\n' + '='.repeat(56));
